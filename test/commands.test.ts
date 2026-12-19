@@ -1,0 +1,147 @@
+import { env } from "cloudflare:workers";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { FeishuMention } from "../src/commands";
+import { type BindingRow, normalizeHost, normalizeRepo } from "../src/utils";
+import { type FeishuCall, buildMessageEvent, mockFeishuFetch, parseCard, postJson, resetDb } from "./helpers";
+
+const ORIGIN = "https://courier.example.com";
+const EVENTS_URL = `${ORIGIN}/feishu/events`;
+const sendCmd = (
+  text: string,
+  opts: { messageId: string; chatId?: string; senderOpenId?: string; mentions?: FeishuMention[]; envOverrides?: Partial<Env> },
+) => postJson(EVENTS_URL, buildMessageEvent({ text, ...opts }), opts.envOverrides);
+const dmCalls = (calls: FeishuCall[]) => calls.filter((c) => c.path === "/open-apis/im/v1/messages?receive_id_type=open_id");
+const replyCardOf = (calls: FeishuCall[], messageId: string) =>
+  parseCard(calls.filter((c) => c.path === `/open-apis/im/v1/messages/${messageId}/reply`)[0]);
+const listBindings = async () =>
+  (await env.DB.prepare("SELECT * FROM bindings ORDER BY provider, repo_host, repo_full_name").all<BindingRow>()).results;
+
+describe("feishu bot commands", () => {
+  let mock: { calls: FeishuCall[]; restore: () => void } | undefined;
+  beforeEach(() => resetDb());
+  afterEach(() => { mock?.restore(); mock = undefined; });
+
+  it("validates hosts and repos in normalizeHost and normalizeRepo", () => {
+    expect(normalizeHost("https://git.example.com/")).toBe("git.example.com");
+    expect(normalizeHost("GIT.Example.COM")).toBe("git.example.com");
+    for (const bad of ["ftp://git.example.com", "git example.com", "git_bad.example.com", ".."]) expect(normalizeHost(bad)).toBeNull();
+    expect(normalizeRepo("Alioth-Center/Courier")).toEqual({ fullName: "alioth-center/courier", displayName: "Alioth-Center/Courier" });
+    for (const bad of ["../repo", "org/..", "org/repo/extra", "org/repo$bad"]) expect(normalizeRepo(bad)).toBeNull();
+  });
+
+  it("binds a github repo, DMs the secret, omits secret from group card, and preserves casing", async () => {
+    mock = mockFeishuFetch();
+    const res = await sendCmd("@_user_1 bind github Alioth-Center/Courier", { messageId: "om_gh", chatId: "oc_1", senderOpenId: "ou_1" });
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ code: 0 });
+    const [b] = await listBindings();
+    expect(b).toMatchObject({ provider: "github", repo_host: "github.com", repo_full_name: "alioth-center/courier", repo_display_name: "Alioth-Center/Courier", chat_id: "oc_1", created_by_open_id: "ou_1" });
+    expect(b.webhook_secret).toMatch(/^[0-9a-f]{64}$/);
+    const url = `${ORIGIN}/webhooks/github/alioth-center/courier`;
+    const dms = dmCalls(mock.calls);
+    expect(dms).toHaveLength(1);
+    expect(dms[0].body).toMatchObject({ receive_id: "ou_1", msg_type: "interactive" });
+    expect(JSON.stringify(parseCard(dms[0]))).toContain(b.webhook_secret);
+    expect(JSON.stringify(parseCard(dms[0]))).toContain(url);
+    const card = replyCardOf(mock.calls, "om_gh");
+    expect(card.header).toMatchObject({ template: "green", title: { content: "绑定成功：Alioth-Center/Courier" } });
+    expect(JSON.stringify(card)).toContain(url);
+    expect(JSON.stringify(card)).not.toContain(b.webhook_secret);
+  });
+
+  it("handles multiple mentions when the bot is not first", async () => {
+    mock = mockFeishuFetch();
+    const res = await sendCmd("@_user_1 @_user_2 bind github org/repo", {
+      messageId: "om_multi",
+      mentions: [{ key: "@_user_1", id: { open_id: "ou_alice" } }, { key: "@_user_2", id: { open_id: "ou_bot_courier" } }],
+    });
+    expect(res.status).toBe(200);
+    expect((await listBindings())[0].repo_full_name).toBe("org/repo");
+    expect(replyCardOf(mock.calls, "om_multi").header).toMatchObject({ template: "green", title: { content: "绑定成功：org/repo" } });
+  });
+
+  it.each([
+    ["explicit host", "@_user_1 bind gitea org/repo git.example.com", "git.example.com", {}],
+    ["DEFAULT_GITEA_HOST", "@_user_1 bind gitea org/repo", "gitea.internal", { DEFAULT_GITEA_HOST: "https://gitea.internal/" }],
+  ])("binds a gitea repo with %s", async (_label, cmd, host, envOverrides) => {
+    mock = mockFeishuFetch();
+    expect((await sendCmd(cmd, { messageId: `om_gt_${host}`, envOverrides })).status).toBe(200);
+    const [b] = await listBindings();
+    expect(b).toMatchObject({ provider: "gitea", repo_host: host });
+    const url = `${ORIGIN}/webhooks/gitea/${host}/org/repo`;
+    expect(JSON.stringify(parseCard(dmCalls(mock.calls)[0]))).toContain(b.webhook_secret);
+    expect(JSON.stringify(replyCardOf(mock.calls, `om_gt_${host}`))).toContain(url);
+    expect(JSON.stringify(replyCardOf(mock.calls, `om_gt_${host}`))).not.toContain(b.webhook_secret);
+  });
+
+  it.each([
+    ["gitea bind without host", "om_rej_nohost", "@_user_1 bind gitea org/repo", "DEFAULT_GITEA_HOST"],
+    ["github bind with host", "om_rej_ghhost", "@_user_1 bind github org/repo github.com", "不需要传入 host"],
+  ])("rejects %s", async (_label, messageId, cmd, needle) => {
+    mock = mockFeishuFetch();
+    expect((await sendCmd(cmd, { messageId })).status).toBe(200);
+    expect(await listBindings()).toHaveLength(0);
+    expect(dmCalls(mock.calls)).toHaveLength(0);
+    const card = replyCardOf(mock.calls, messageId);
+    expect(card.header).toMatchObject({ template: "orange", title: { content: "命令格式有误" } });
+    expect(JSON.stringify(card.elements)).toContain(needle);
+  });
+
+  it("handles same-chat duplicate bind and cross-chat conflict without mutating binding", async () => {
+    mock = mockFeishuFetch();
+    await sendCmd("@_user_1 bind github org/repo", { messageId: "om_d1", chatId: "oc_1" });
+    const [orig] = await listBindings();
+    await sendCmd("@_user_1 bind github org/repo", { messageId: "om_d2", chatId: "oc_1" });
+    const same = replyCardOf(mock.calls, "om_d2");
+    expect(same.header).toMatchObject({ template: "blue", title: { content: "仓库已绑定" } });
+    expect(JSON.stringify(same.elements)).toContain(`${ORIGIN}/webhooks/github/org/repo`);
+    expect(JSON.stringify(same.elements)).not.toContain(orig.webhook_secret);
+
+    await sendCmd("@_user_1 bind github org/repo", { messageId: "om_c2", chatId: "oc_2", senderOpenId: "ou_2" });
+    expect(replyCardOf(mock.calls, "om_c2").header).toMatchObject({ template: "orange", title: { content: "仓库已被绑定" } });
+    expect(await listBindings()).toHaveLength(1);
+    expect(dmCalls(mock.calls)).toHaveLength(1);
+  });
+
+  it("rolls back binding and replies red card when DM fails", async () => {
+    mock = mockFeishuFetch({ onMessage: () => Response.json({ code: 230001, msg: "unreachable" }, { status: 400 }) });
+    expect((await sendCmd("@_user_1 bind github org/repo", { messageId: "om_dm_fail" })).status).toBe(200);
+    expect(await listBindings()).toHaveLength(0);
+    expect(replyCardOf(mock.calls, "om_dm_fail").header).toMatchObject({ template: "red", title: { content: "绑定已回滚" } });
+  });
+
+  it("allows unbind only from owning chat and lists only current chat bindings without secrets", async () => {
+    mock = mockFeishuFetch();
+    await sendCmd("@_user_1 bind github org/repo-a", { messageId: "om_l1", chatId: "oc_1" });
+    await sendCmd("@_user_1 bind gitea org/repo-b git.example.com", { messageId: "om_l2", chatId: "oc_1" });
+    await sendCmd("@_user_1 bind github org/other", { messageId: "om_l3", chatId: "oc_2" });
+    const rows = await listBindings();
+
+    await sendCmd("@_user_1 list", { messageId: "om_list", chatId: "oc_1" });
+    const listCard = replyCardOf(mock.calls, "om_list");
+    expect(listCard.header).toMatchObject({ template: "blue", title: { content: "当前群绑定列表（2）" } });
+    const text = JSON.stringify(listCard);
+    expect(text).toContain(`${ORIGIN}/webhooks/github/org/repo-a`);
+    expect(text).toContain(`${ORIGIN}/webhooks/gitea/git.example.com/org/repo-b`);
+    expect(text).not.toContain("org/other");
+    for (const row of rows) expect(text).not.toContain(row.webhook_secret);
+
+    await sendCmd("@_user_1 unbind github org/repo-a", { messageId: "om_u1", chatId: "oc_2" });
+    expect(replyCardOf(mock.calls, "om_u1").header).toMatchObject({ template: "orange", title: { content: "未找到绑定" } });
+    await sendCmd("@_user_1 unbind github org/repo-a", { messageId: "om_u2", chatId: "oc_1" });
+    expect(replyCardOf(mock.calls, "om_u2").header).toMatchObject({ template: "green", title: { content: "解绑成功" } });
+    expect((await listBindings()).map((r) => r.repo_full_name)).toEqual(["org/repo-b", "org/other"]);
+  });
+
+  it("replies with help card and invalid command notice", async () => {
+    mock = mockFeishuFetch();
+    for (const [id, cmd] of [["om_h1", "@_user_1 help"], ["om_h2", "@_user_1"]] as const) {
+      await sendCmd(cmd, { messageId: id });
+      expect(replyCardOf(mock.calls, id).header).toMatchObject({ template: "blue", title: { content: "Courier 使用说明" } });
+    }
+    await sendCmd("@_user_1 unknowncmd", { messageId: "om_bad" });
+    const bad = replyCardOf(mock.calls, "om_bad");
+    expect(bad.header).toMatchObject({ template: "orange", title: { content: "命令格式有误" } });
+    expect(JSON.stringify(bad.elements)).toContain("未知命令：unknowncmd");
+  });
+});

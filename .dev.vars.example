@@ -1,0 +1,8 @@
+# Required secrets
+FEISHU_APP_ID=cli_xxxxxxxxxxxx
+FEISHU_APP_SECRET=xxxxxxxxxxxxxxxxxxxx
+FEISHU_VERIFICATION_TOKEN=xxxxxxxxxxxxxxxxxxxx
+
+# Optional settings
+# FEISHU_API_BASE_URL=https://open.feishu.cn
+# DEFAULT_GITEA_HOST=git.example.com

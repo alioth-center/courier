@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "courier",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-18",
+  // No nodejs_compat: runtime uses Web Crypto & standard Web APIs only.
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "courier",
+      // Placeholder UUID for open-source template; replaced via sed in release CI or by self-hosters.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
