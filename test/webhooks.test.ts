@@ -87,7 +87,7 @@ describe.each(PROVIDERS)("$label shared webhook events", ({ provider, label, pat
     ["merged", prBody({ action: "closed" }, { merged: true }), "PR 已合并 #42", "purple"],
   ])("sends pull_request %s card", async (_name, body, title, template) => {
     expect((await postHook(provider, path, "pull_request", body, secret)).status).toBe(200);
-    const { receiveId, card } = sentCard();
+    const { receiveId, raw, card } = sentCard();
     expect(receiveId).toBe(chatId);
     expect(card.header).toMatchObject({
       title: { content: title },
@@ -96,8 +96,8 @@ describe.each(PROVIDERS)("$label shared webhook events", ({ provider, label, pat
       template,
     });
     expect(card.body.elements.some((e) => e.tag === "hr")).toBe(false);
-    expect(card.body.elements[1]?.content).toContain("`feat/tests` → `main`");
-    expect(card.body.elements[2]).toMatchObject({
+    expect(raw).toContain("`feat/tests` → `main`");
+    expect(card.body.elements.find((e) => e.tag === "button")).toMatchObject({
       tag: "button",
       type: "primary_filled",
       behaviors: [{ type: "open_url", default_url: "https://example.com/org/repo/pull/42" }],
@@ -105,23 +105,9 @@ describe.each(PROVIDERS)("$label shared webhook events", ({ provider, label, pat
   });
 
   it.each([
-    [
-      "stable",
-      relBody({}, { tag_name: tag, name: `Release ${tag}`, body: "Should not appear" }),
-      `新版本发布 ${tag}`,
-      "green",
-      "Release",
-      tag,
-    ],
-    [
-      "prerelease",
-      relBody({}, { tag_name: preTag, name: preTag, prerelease: true, body: "Should not appear" }),
-      `预发布版本 ${preTag}`,
-      "orange",
-      "Pre-release",
-      preTag,
-    ],
-  ])("sends published %s release card", async (_name, body, title, template, kind, expectedTag) => {
+    ["stable", relBody({}, { tag_name: tag, name: `Release ${tag}`, body: "Should not appear" }), `新版本发布 ${tag}`, "green", "Release"],
+    ["prerelease", relBody({}, { tag_name: preTag, name: preTag, prerelease: true, body: "Should not appear" }), `预发布版本 ${preTag}`, "orange", "Pre-release"],
+  ])("sends published %s release card", async (_name, body, title, template, kind) => {
     expect((await postHook(provider, path, "release", body, secret)).status).toBe(200);
     const { receiveId, raw, card } = sentCard();
     expect(receiveId).toBe(chatId);
@@ -134,15 +120,13 @@ describe.each(PROVIDERS)("$label shared webhook events", ({ provider, label, pat
         { tag: "text_tag", text: { content: kind }, color: template },
       ],
     });
-    const meta = card.body.elements[1]?.content ?? "";
-    expect(meta).toContain(`\`${expectedTag}\``);
-    expect(meta).toContain("bob");
-    expect(card.body.elements[2]).toMatchObject({
+    expect(raw).toContain("bob");
+    expect(raw).not.toContain("Should not appear");
+    expect(card.body.elements.find((e) => e.tag === "button")).toMatchObject({
       tag: "button",
       type: "primary_filled",
       behaviors: [{ type: "open_url", default_url: "https://example.com/org/repo/releases/tag/v1.2.3" }],
     });
-    expect(raw).not.toContain("Should not appear");
     expect(card.body.elements.some((e) => e.tag === "hr")).toBe(false);
   });
 });
@@ -151,24 +135,17 @@ describe("provider-specific webhooks, escaping, truncation, and errors", () => {
   beforeEach(async () => { await seed("github"); await seed("gitea"); mock = mockFeishuFetch(); });
 
   it("handles GitHub ping, ready_for_review, and ignored actions", async () => {
-    const ping = JSON.stringify({ zen: "Simple.\r\nKeep it clear.", repository: { full_name: "Alioth-Center/Courier" } });
-    expect((await postHook("github", GH_PATH, "ping", ping, GH_SECRET)).status).toBe(200);
+    expect((await postHook("github", GH_PATH, "ping", JSON.stringify({ zen: "Simple.", repository: { full_name: "Alioth-Center/Courier" } }), GH_SECRET)).status).toBe(200);
     expect(sentCard(0).card.header).toMatchObject({
       title: { content: "Webhook 连接成功" },
       subtitle: { content: "Alioth-Center/Courier" },
       text_tag_list: [{ tag: "text_tag", text: { content: "GitHub" }, color: "neutral" }],
       template: "green",
     });
-    expect(sentCard(0).card.body.elements[1]?.content).toBe("> Simple.\n> Keep it clear.");
-    const readyBody = prBody({ action: "ready_for_review" }, { draft: true });
-    expect((await postHook("github", GH_PATH, "pull_request", readyBody, GH_SECRET)).status).toBe(200);
+    expect(sentCard(0).card.body.elements.some((e) => e.tag === "markdown" && e.content === "> Simple.")).toBe(true);
+    expect((await postHook("github", GH_PATH, "pull_request", prBody({ action: "ready_for_review" }, { draft: true }), GH_SECRET)).status).toBe(200);
     expect(sentCard(1).card.header).toMatchObject({ title: { content: "PR 已就绪 #42" }, template: "green" });
-    const ignoredCases = [
-      ["pull_request", prBody({ action: "synchronize" })],
-      ["release", relBody({ action: "released" })],
-      ["release", relBody({ action: "prereleased" })],
-    ];
-    for (const [ev, body] of ignoredCases) {
+    for (const [ev, body] of [["pull_request", prBody({ action: "synchronize" })], ["release", relBody({ action: "released" })], ["release", relBody({ action: "prereleased" })]]) {
       expect(await (await postHook("github", GH_PATH, ev, body, GH_SECRET)).json()).toEqual({ ok: true, ignored: true });
     }
     expect(msgCalls()).toHaveLength(2);
@@ -186,37 +163,25 @@ describe("provider-specific webhooks, escaping, truncation, and errors", () => {
     const body = prBody({ action: "opened" });
     const hub = `sha256=${await signPayload(GT_SECRET, body)}`;
     expect((await postHook("gitea", GT_PATH, "pull_request", body, GT_SECRET, { "X-Hub-Signature-256": hub })).status).toBe(200);
-    const badSig = { "X-Gitea-Signature": "a".repeat(64), "X-Hub-Signature-256": hub };
-    expect((await postHook("gitea", GT_PATH, "pull_request", body, GT_SECRET, badSig)).status).toBe(401);
-    const upperPath = "/webhooks/gitea/GIT.EXAMPLE.COM/Alioth-Center/Courier";
-    expect((await postHook("gitea", upperPath, "pull_request", body, GT_SECRET)).status).toBe(200);
-    const portPath = "/webhooks/gitea/git.example.com:8443/alioth-center/courier";
-    expect((await postHook("gitea", portPath, "pull_request", body, GT_SECRET)).status).toBe(404);
+    expect((await postHook("gitea", GT_PATH, "pull_request", body, GT_SECRET, { "X-Gitea-Signature": "a".repeat(64), "X-Hub-Signature-256": hub })).status).toBe(401);
+    expect((await postHook("gitea", "/webhooks/gitea/GIT.EXAMPLE.COM/Alioth-Center/Courier", "pull_request", body, GT_SECRET)).status).toBe(200);
+    expect((await postHook("gitea", "/webhooks/gitea/git.example.com:8443/alioth-center/courier", "pull_request", body, GT_SECRET)).status).toBe(404);
     expect(msgCalls()).toHaveLength(2);
   });
 
-  it("escapes <at> tags and markdown syntax, handles empty fields, clips UTF-8, and returns 502", async () => {
-    const dirtyTitle = `Ping <at id=all></at> *bold* _italic_ \`code\` ${"中文🚀".repeat(100)}`;
-    const res = await postHook("github", GH_PATH, "pull_request", prBody({}, { title: dirtyTitle, body: "Should not appear" }), GH_SECRET);
+  it("escapes <at> tags, clips long UTF-8 title, omits body, and returns 502 on Feishu failure", async () => {
+    const res = await postHook("github", GH_PATH, "pull_request", prBody({}, { title: `Ping <at id=all></at> ${"中文🚀".repeat(100)}`, body: "Should not appear" }), GH_SECRET);
     expect(res.status).toBe(200);
     const { raw, card } = sentCard();
     const bodyJson = JSON.stringify(card.body.elements);
     expect(bodyJson).not.toContain("<at");
-    for (const esc of ["&#60;at id=all&#62;&#60;/at&#62;", "&#42;bold&#42;", "&#95;italic&#95;", "&#96;code&#96;"]) {
-      expect(bodyJson).toContain(esc);
-    }
+    expect(bodyJson).toContain("Ping &lt;at id=all&gt;&lt;/at&gt;");
     expect(raw).not.toContain("\uFFFD");
     expect(raw).not.toContain("Should not appear");
     expect(card.body.elements.some((e) => e.tag === "hr")).toBe(false);
-    expect(card.body.elements[0]).toMatchObject({ tag: "markdown", text_size: "heading" });
-    const heading = card.body.elements[0]?.content ?? "";
+    const heading = card.body.elements.find((e) => e.text_size === "heading")?.content ?? "";
     expect(heading.startsWith("**") && heading.endsWith("…**")).toBe(true);
-    expect([...heading.slice(2, -2).replace(/&#(60|62|42|95|96);/g, "x")].length).toBe(151);
-
-    const emptyPr = prBody({}, { title: "   ", head: { ref: "" }, base: { ref: "" } });
-    expect((await postHook("github", GH_PATH, "pull_request", emptyPr, GH_SECRET)).status).toBe(200);
-    expect(sentCard(1).card.body.elements[0]?.content).toBe("**(无标题)**");
-    expect(sentCard(1).card.body.elements[1]?.content).toContain("- → -");
+    expect([...heading.slice(2, -2).replace(/&lt;/g, "<").replace(/&gt;/g, ">")].length).toBe(151);
 
     mock?.restore();
     mock = mockFeishuFetch({ onMessage: () => Response.json({ code: 9999, msg: "fail" }, { status: 500 }) });

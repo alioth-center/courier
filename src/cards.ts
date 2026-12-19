@@ -7,12 +7,7 @@ type HeaderTag = { label: string; color: TagColor };
 type Card = Record<string, unknown>;
 type BindingSummary = Pick<BindingRow, "provider" | "repo_host" | "repo_display_name">;
 
-const MD_ESC: Record<string, string> = {
-  "\\": "&#92;", "<": "&#60;", ">": "&#62;", "`": "&#96;",
-  "*": "&#42;", "_": "&#95;", "~": "&#126;", "[": "&#91;", "]": "&#93;",
-};
-const escapeMd = (s: string): string => s.replace(/[\\<>`*_~[\]]/g, (ch) => MD_ESC[ch]);
-
+const escapeMd = (s: string): string => s.replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const providerLabel = (p: Provider): string => (p === "github" ? "GitHub" : "Gitea");
 const oneLine = (s: string): string => s.replace(/[\r\n]+/g, " ").trim();
 const trunc = (s: string, max: number): string => {
@@ -20,16 +15,7 @@ const trunc = (s: string, max: number): string => {
   return cs.length > max ? `${cs.slice(0, max).join("")}…` : cs.join("");
 };
 const clip = (s: string, max: number): string => escapeMd(trunc(oneLine(s), max));
-
-const inlineCode = (raw: string): string => {
-  const clean = trunc(oneLine(raw), 100).replace(/`/g, "'");
-  return clean ? `\`${clean}\`` : "-";
-};
-
-const muted = (text: string): string =>
-  text.replace(/`[^`]+`|[^`]+/g, (part) =>
-    part.startsWith("`") || !part.trim() ? part : `<font color='grey'>${part}</font>`,
-  );
+const grey = (s: string): string => `<font color='grey'>${s}</font>`;
 
 const md = (content: string, textSize?: "heading" | "notation"): Card => ({
   tag: "markdown",
@@ -41,9 +27,6 @@ const linkButton = (label: string, url: string): Card => ({
   tag: "button",
   text: { tag: "plain_text", content: label },
   type: "primary_filled",
-  size: "medium",
-  width: "default",
-  margin: "4px 0px 0px 0px",
   behaviors: [{ type: "open_url", default_url: url }],
 });
 
@@ -55,36 +38,25 @@ function makeCard(opts: {
   summary?: string;
   elements: Card[];
 }): Card {
-  const subtitle = opts.subtitle ? trunc(oneLine(opts.subtitle), 100) : "";
-  return {
-    schema: "2.0",
-    config: {
-      update_multi: true,
-      width_mode: "default",
-      summary: { content: trunc(oneLine(opts.summary ?? opts.title), 100) },
-    },
-    header: {
-      title: { tag: "plain_text", content: trunc(oneLine(opts.title), 100) },
-      ...(subtitle ? { subtitle: { tag: "plain_text", content: subtitle } } : {}),
-      ...(opts.tags?.length
-        ? {
-            text_tag_list: opts.tags.map((t) => ({
-              tag: "text_tag",
-              text: { tag: "plain_text", content: t.label },
-              color: t.color,
-            })),
-          }
-        : {}),
-      template: opts.template,
-      padding: "12px 12px 12px 12px",
-    },
-    body: {
-      direction: "vertical",
-      padding: "12px 12px 12px 12px",
-      vertical_spacing: "8px",
-      elements: opts.elements,
-    },
+  const header: Card = {
+    title: { tag: "plain_text", content: trunc(oneLine(opts.title), 100) },
+    template: opts.template,
   };
+  if (opts.subtitle) {
+    header.subtitle = { tag: "plain_text", content: trunc(oneLine(opts.subtitle), 100) };
+  }
+  if (opts.tags?.length) {
+    header.text_tag_list = opts.tags.map((t) => ({
+      tag: "text_tag",
+      text: { tag: "plain_text", content: t.label },
+      color: t.color,
+    }));
+  }
+  const card: Card = { schema: "2.0", header, body: { elements: opts.elements } };
+  if (opts.summary) {
+    card.config = { summary: { content: trunc(oneLine(opts.summary), 100) } };
+  }
+  return card;
 }
 
 function prActionMeta(event: NormalizedPrEvent): { label: string; template: CardTemplate } {
@@ -102,13 +74,9 @@ function prActionMeta(event: NormalizedPrEvent): { label: string; template: Card
 
 export function buildPrCard(event: NormalizedPrEvent): Card {
   const { label, template } = prActionMeta(event);
-  const heading = clip(event.title, 150) || "(无标题)";
   const elements: Card[] = [
-    md(`**${heading}**`, "heading"),
-    md([
-      `${muted("作者：")}${clip(event.author, 100)}`,
-      `${muted("分支：")}${inlineCode(event.headRef)} → ${inlineCode(event.baseRef)}`,
-    ].join("\n")),
+    md(`**${clip(event.title, 150)}**`, "heading"),
+    md(`${grey("作者：")}${clip(event.author, 100)}\n${grey("分支：")}\`${clip(event.headRef, 100)}\` → \`${clip(event.baseRef, 100)}\``),
   ];
   if (event.url) elements.push(linkButton("查看 PR", event.url));
   return makeCard({
@@ -116,7 +84,7 @@ export function buildPrCard(event: NormalizedPrEvent): Card {
     subtitle: event.repo,
     tags: [{ label: providerLabel(event.provider), color: "neutral" }],
     template,
-    summary: `[${providerLabel(event.provider)}] ${label} #${event.number} · ${oneLine(event.title)}`,
+    summary: `[${providerLabel(event.provider)}] ${label} #${event.number} · ${event.title}`,
     elements,
   });
 }
@@ -124,42 +92,33 @@ export function buildPrCard(event: NormalizedPrEvent): Card {
 export function buildReleaseCard(event: NormalizedReleaseEvent): Card {
   const label = event.prerelease ? "预发布版本" : "新版本发布";
   const template: CardTemplate = event.prerelease ? "orange" : "green";
-  const heading = clip(event.name.trim() || event.tagName, 150) || "(无标题)";
   const elements: Card[] = [
-    md(`**${heading}**`, "heading"),
-    md([
-      `${muted("Tag：")}${inlineCode(event.tagName)}`,
-      `${muted("发布者：")}${clip(event.author, 100)}`,
-    ].join("\n")),
+    md(`**${clip(event.name.trim() || event.tagName, 150)}**`, "heading"),
+    md(`${grey("发布者：")}${clip(event.author, 100)}`),
   ];
   if (event.url) elements.push(linkButton("查看 Release", event.url));
   return makeCard({
-    title: `${label} ${trunc(oneLine(event.tagName), 60)}`,
+    title: `${label} ${event.tagName}`,
     subtitle: event.repo,
     tags: [
       { label: providerLabel(event.provider), color: "neutral" },
       { label: event.prerelease ? "Pre-release" : "Release", color: template },
     ],
     template,
-    summary: `[${providerLabel(event.provider)}] ${label} ${event.tagName} · ${event.repo}`,
     elements,
   });
 }
 
 export function buildPingCard(event: NormalizedPingEvent): Card {
   const elements: Card[] = [
-    md(`Webhook 连接验证成功，Courier 已就绪。\n${muted("实例：")}\`${trunc(oneLine(event.host), 100)}\``),
+    md(`Webhook 连接验证成功，Courier 已就绪。\n${grey("实例：")}\`${event.host}\``),
   ];
-  if (event.zen?.trim()) {
-    const zen = escapeMd(trunc(event.zen.replace(/\r\n?/g, "\n"), 200));
-    elements.push(md(zen.split("\n").map((line) => `> ${line}`).join("\n")));
-  }
+  if (event.zen?.trim()) elements.push(md(`> ${clip(event.zen, 200)}`));
   return makeCard({
     title: "Webhook 连接成功",
     subtitle: event.repo,
     tags: [{ label: providerLabel(event.provider), color: "neutral" }],
     template: "green",
-    summary: `[${providerLabel(event.provider)}] ${event.repo} Webhook 连接成功`,
     elements,
   });
 }
@@ -170,18 +129,12 @@ export const buildBindGroupCard = (b: BindingSummary, webhookUrl: string): Card 
     subtitle: b.repo_display_name,
     tags: [{ label: providerLabel(b.provider), color: "neutral" }],
     template: "green",
-    summary: `已绑定 ${b.repo_display_name}`,
     elements: [
-      md(`${muted("来源：")}${providerLabel(b.provider)}\n${muted("实例：")}\`${b.repo_host}\``),
+      md(`${grey("实例：")}\`${b.repo_host}\``),
       md(`**Webhook URL**\n\`\`\`\n${webhookUrl}\n\`\`\``),
       { tag: "hr" },
-      md([
-        "**配置提醒**",
-        "",
-        "- Content-Type 选择 `application/json`",
-        "- 勾选 `Pull requests` 与 `Releases` 事件",
-      ].join("\n")),
-      md(muted("Webhook Secret 已通过私聊发送给发起人，请勿在群聊中泄露。"), "notation"),
+      md("**配置提醒**\n\n- Content-Type 选择 `application/json`\n- 勾选 `Pull requests` 与 `Releases` 事件"),
+      md("Webhook Secret 已通过私聊发送给发起人，请勿在群聊中泄露。", "notation"),
     ],
   });
 
@@ -191,9 +144,8 @@ export const buildBindSecretDmCard = (b: BindingSummary, webhookUrl: string, sec
     subtitle: b.repo_display_name,
     tags: [{ label: providerLabel(b.provider), color: "neutral" }],
     template: "blue",
-    summary: `${b.repo_display_name} 的 Webhook Secret`,
     elements: [
-      md(`${muted("来源：")}${providerLabel(b.provider)}\n${muted("实例：")}\`${b.repo_host}\``),
+      md(`${grey("实例：")}\`${b.repo_host}\``),
       md(`**Webhook URL**\n\`\`\`\n${webhookUrl}\n\`\`\``),
       md(`**Webhook Secret**\n\`\`\`\n${secret}\n\`\`\``),
       { tag: "hr" },
@@ -204,7 +156,7 @@ export const buildBindSecretDmCard = (b: BindingSummary, webhookUrl: string, sec
         "2. Content-Type 选择 `application/json`。",
         "3. 勾选 `Pull requests` 与 `Releases` 事件并保存。",
       ].join("\n")),
-      md(muted("如需重置 Secret，请先在群聊执行 `unbind`，再重新 `bind`。"), "notation"),
+      md("如需重置 Secret，请先在群聊执行 `unbind`，再重新 `bind`。", "notation"),
     ],
   });
 
@@ -214,50 +166,39 @@ export const buildAlreadyBoundCard = (b: BindingSummary, webhookUrl: string): Ca
     subtitle: b.repo_display_name,
     tags: [{ label: providerLabel(b.provider), color: "neutral" }],
     template: "blue",
-    summary: `当前群聊已绑定 ${b.repo_display_name}`,
     elements: [
-      md(`当前群聊已绑定 **${clip(b.repo_display_name, 100)}**。`),
+      md(`当前群聊已绑定 **${b.repo_display_name}**。`),
       md(`**Webhook URL**\n\`\`\`\n${webhookUrl}\n\`\`\``),
       { tag: "hr" },
-      md(muted("如需重置 Webhook Secret，请先执行 `unbind` 后再重新 `bind`。"), "notation"),
+      md("如需重置 Webhook Secret，请先执行 `unbind` 后再重新 `bind`。", "notation"),
     ],
   });
 
 export function buildListCard(bindings: BindingRow[], baseUrl: string): Card {
-  const headerOpts = {
-    tags: [{ label: `${bindings.length} 个仓库`, color: (bindings.length ? "blue" : "neutral") as TagColor }],
-    summary: `当前群已绑定 ${bindings.length} 个仓库`,
-  };
+  const color: TagColor = bindings.length ? "blue" : "neutral";
+  const tags: HeaderTag[] = [{ label: `${bindings.length} 个仓库`, color }];
   if (bindings.length === 0) {
     return makeCard({
       title: "当前群绑定列表",
       template: "blue",
-      ...headerOpts,
+      tags,
       elements: [
-        md("当前群尚未绑定任何仓库。"),
-        md([
-          muted("使用以下命令开始绑定："),
-          "",
-          "- `@Courier bind github org/repo`",
-          "- `@Courier bind gitea org/repo [host]`",
-        ].join("\n")),
+        md("当前群尚未绑定任何仓库。\n\n- `@Courier bind github org/repo`\n- `@Courier bind gitea org/repo [host]`"),
       ],
     });
   }
   const elements: Card[] = [];
   bindings.forEach((b, i) => {
     if (i > 0) elements.push({ tag: "hr" });
-    elements.push(
-      md([
-        `**${clip(b.repo_display_name, 100)}** <text_tag color='neutral'>${providerLabel(b.provider)}</text_tag>`,
-        `${muted("实例：")}\`${b.repo_host}\``,
-        "```",
-        buildWebhookUrl(baseUrl, b),
-        "```",
-      ].join("\n")),
-    );
+    elements.push(md([
+      `**${b.repo_display_name}** <text_tag color='neutral'>${providerLabel(b.provider)}</text_tag>`,
+      `${grey("实例：")}\`${b.repo_host}\``,
+      "```",
+      buildWebhookUrl(baseUrl, b),
+      "```",
+    ].join("\n")));
   });
-  return makeCard({ title: "当前群绑定列表", template: "blue", ...headerOpts, elements });
+  return makeCard({ title: "当前群绑定列表", template: "blue", tags, elements });
 }
 
 export const buildHelpCard = (): Card =>
@@ -269,18 +210,18 @@ export const buildHelpCard = (): Card =>
       md([
         "**仓库绑定**",
         "",
-        `- \`@Courier bind github org/repo\`<br/>${muted("绑定 GitHub 仓库到当前群")}`,
-        `- \`@Courier bind gitea org/repo [host]\`<br/>${muted("绑定 Gitea 仓库（省略 `host` 时使用 `DEFAULT_GITEA_HOST`）")}`,
-        `- \`@Courier unbind github org/repo\`<br/>${muted("解绑当前群的 GitHub 仓库")}`,
-        `- \`@Courier unbind gitea org/repo [host]\`<br/>${muted("解绑当前群的 Gitea 仓库")}`,
+        "- `@Courier bind github org/repo` — 绑定 GitHub 仓库到当前群",
+        "- `@Courier bind gitea org/repo [host]` — 绑定 Gitea 仓库（省略 `host` 取 `DEFAULT_GITEA_HOST`）",
+        "- `@Courier unbind github org/repo` — 解绑当前群的 GitHub 仓库",
+        "- `@Courier unbind gitea org/repo [host]` — 解绑当前群的 Gitea 仓库",
         "",
         "**查询与帮助**",
         "",
-        `- \`@Courier list\`<br/>${muted("查看当前群绑定的仓库与 Webhook URL")}`,
-        `- \`@Courier help\`<br/>${muted("显示本帮助卡片")}`,
+        "- `@Courier list` — 查看当前群绑定的仓库与 Webhook URL",
+        "- `@Courier help` — 显示本帮助卡片",
       ].join("\n")),
       { tag: "hr" },
-      md(muted("绑定成功后，Webhook Secret 会通过私聊发送给发起人；如需重置 Secret，请先 `unbind` 再 `bind`。"), "notation"),
+      md("绑定成功后，Webhook Secret 会通过私聊发送给发起人；如需重置 Secret，请先 `unbind` 再 `bind`。", "notation"),
     ],
   });
 
@@ -294,6 +235,6 @@ export const buildNoticeCard = (
     title,
     template,
     elements: hint
-      ? [md(escapeMd(content)), { tag: "hr" }, md(muted(hint), "notation")]
+      ? [md(escapeMd(content)), { tag: "hr" }, md(hint, "notation")]
       : [md(escapeMd(content))],
   });

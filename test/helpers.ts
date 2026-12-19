@@ -16,24 +16,17 @@ export interface FeishuCardElement {
 }
 export interface FeishuCard {
   schema: string;
-  config: { update_multi: boolean; width_mode?: string; summary?: { content: string } };
+  config?: { summary?: { content: string } };
   header: {
     title: { tag: string; content: string };
     subtitle?: { tag: string; content: string };
     text_tag_list?: Array<{ tag: string; text: { tag: string; content: string }; color: string }>;
     template: string;
-    padding?: string;
   };
-  body: {
-    direction?: string;
-    padding?: string;
-    vertical_spacing?: string;
-    elements: FeishuCardElement[];
-  };
+  body: { elements: FeishuCardElement[] };
 }
 export function assertValidCardV2(card: FeishuCard): void {
   expect(card.schema).toBe("2.0");
-  expect(card.config?.update_multi).toBe(true);
   expect(Array.isArray(card.body?.elements)).toBe(true);
   expect((card as unknown as Record<string, unknown>).elements).toBeUndefined();
   const raw = JSON.stringify(card);
