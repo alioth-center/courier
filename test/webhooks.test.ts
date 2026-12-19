@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Provider } from "../src/utils";
-import { dispatchWorker, type FeishuCall, mockFeishuFetch, parseCard, resetDb, signPayload } from "./helpers";
+import { assertValidCardV2, dispatchWorker, type FeishuCall, mockFeishuFetch, parseCard, resetDb, signPayload } from "./helpers";
 
 const GH_SECRET = "gh_webhook_secret_test";
 const GT_SECRET = "gitea_webhook_secret_test";
@@ -35,7 +35,9 @@ async function postHook(provider: Provider, path: string, event: string | null, 
 const msgCalls = (): FeishuCall[] => (mock?.calls ?? []).filter((c) => c.path === "/open-apis/im/v1/messages?receive_id_type=chat_id");
 const sentCard = (i = 0) => {
   const call = msgCalls()[i];
-  return { receiveId: String(call.body?.receive_id ?? ""), raw: String(call.body?.content ?? ""), card: parseCard(call) };
+  const card = parseCard(call);
+  assertValidCardV2(card);
+  return { receiveId: String(call.body?.receive_id ?? ""), raw: String(call.body?.content ?? ""), card };
 };
 const prBody = (overrides: Record<string, unknown> = {}, pr: Record<string, unknown> = {}) => JSON.stringify({
   action: "opened", repository: { full_name: "Alioth-Center/Courier" }, sender: { login: "octocat" },
@@ -78,27 +80,56 @@ describe.each(PROVIDERS)("$label shared webhook events", ({ provider, label, pat
   beforeEach(async () => { await seed(provider); mock = mockFeishuFetch(); });
 
   it.each([
-    ["opened", prBody({ action: "opened" }), `[${label}] PR 已创建 #42`, "blue"],
-    ["draft", prBody({ action: "opened" }, { draft: true }), `[${label}] Draft PR 已创建 #42`, "grey"],
-    ["reopened", prBody({ action: "reopened" }), `[${label}] PR 已重新打开 #42`, "blue"],
-    ["closed", prBody({ action: "closed" }, { merged: false }), `[${label}] PR 已关闭 #42`, "red"],
-    ["merged", prBody({ action: "closed" }, { merged: true }), `[${label}] PR 已合并 #42`, "purple"],
+    ["opened", prBody({ action: "opened" }), "PR 已创建 #42", "blue"],
+    ["draft", prBody({ action: "opened" }, { draft: true }), "Draft PR 已创建 #42", "grey"],
+    ["reopened", prBody({ action: "reopened" }), "PR 已重新打开 #42", "blue"],
+    ["closed", prBody({ action: "closed" }, { merged: false }), "PR 已关闭 #42", "red"],
+    ["merged", prBody({ action: "closed" }, { merged: true }), "PR 已合并 #42", "purple"],
   ])("sends pull_request %s card", async (_name, body, title, template) => {
     expect((await postHook(provider, path, "pull_request", body, secret)).status).toBe(200);
-    expect(sentCard().receiveId).toBe(chatId);
-    expect(sentCard().card.header).toMatchObject({ title: { content: title }, template });
+    const { receiveId, raw, card } = sentCard();
+    expect(receiveId).toBe(chatId);
+    expect(card.header).toMatchObject({
+      title: { content: title },
+      subtitle: { content: "Alioth-Center/Courier" },
+      text_tag_list: [{ tag: "text_tag", text: { content: label }, color: "neutral" }],
+      template,
+    });
+    expect(card.config?.summary?.content).toContain("Alioth-Center/Courier");
+    expect(card.body.elements.some((e) => e.tag === "hr")).toBe(false);
+    expect(raw).toContain("`feat/tests` → `main`");
+    expect(card.body.elements.find((e) => e.tag === "button")).toMatchObject({
+      tag: "button",
+      type: "primary_filled",
+      behaviors: [{ type: "open_url", default_url: "https://example.com/org/repo/pull/42" }],
+    });
   });
 
   it.each([
-    ["stable", relBody({}, { tag_name: tag, name: `Release ${tag}`, body: "Should not appear" }), `[${label}] 新版本发布 ${tag}`, "green", "Release"],
-    ["prerelease", relBody({}, { tag_name: preTag, name: preTag, prerelease: true, body: "Should not appear" }), `[${label}] 预发布版本 ${preTag}`, "orange", "Pre-release"],
+    ["stable", relBody({}, { tag_name: tag, name: `Release ${tag}`, body: "Should not appear" }), `新版本发布 ${tag}`, "green", "Release"],
+    ["prerelease", relBody({}, { tag_name: preTag, name: preTag, prerelease: true, body: "Should not appear" }), `预发布版本 ${preTag}`, "orange", "Pre-release"],
   ])("sends published %s release card", async (_name, body, title, template, kind) => {
     expect((await postHook(provider, path, "release", body, secret)).status).toBe(200);
-    expect(sentCard().receiveId).toBe(chatId);
-    expect(sentCard().card.header).toMatchObject({ title: { content: title }, template });
-    expect(sentCard().raw).toContain(`**类型**：${kind}`);
-    expect(sentCard().raw).not.toContain("Should not appear");
-    expect(sentCard().card.elements.some((e) => e.tag === "hr")).toBe(false);
+    const { receiveId, raw, card } = sentCard();
+    expect(receiveId).toBe(chatId);
+    expect(card.header).toMatchObject({
+      title: { content: title },
+      subtitle: { content: "Alioth-Center/Courier" },
+      template,
+      text_tag_list: [
+        { tag: "text_tag", text: { content: label }, color: "neutral" },
+        { tag: "text_tag", text: { content: kind }, color: template },
+      ],
+    });
+    expect(card.config?.summary?.content).toContain("Alioth-Center/Courier");
+    expect(raw).toContain("bob");
+    expect(raw).not.toContain("Should not appear");
+    expect(card.body.elements.find((e) => e.tag === "button")).toMatchObject({
+      tag: "button",
+      type: "primary_filled",
+      behaviors: [{ type: "open_url", default_url: "https://example.com/org/repo/releases/tag/v1.2.3" }],
+    });
+    expect(card.body.elements.some((e) => e.tag === "hr")).toBe(false);
   });
 });
 
@@ -107,9 +138,15 @@ describe("provider-specific webhooks, escaping, truncation, and errors", () => {
 
   it("handles GitHub ping, ready_for_review, and ignored actions", async () => {
     expect((await postHook("github", GH_PATH, "ping", JSON.stringify({ zen: "Simple.", repository: { full_name: "Alioth-Center/Courier" } }), GH_SECRET)).status).toBe(200);
-    expect(sentCard(0).card.header).toMatchObject({ title: { content: "[GitHub] Webhook 连接成功" }, template: "green" });
+    expect(sentCard(0).card.header).toMatchObject({
+      title: { content: "Webhook 连接成功" },
+      subtitle: { content: "Alioth-Center/Courier" },
+      text_tag_list: [{ tag: "text_tag", text: { content: "GitHub" }, color: "neutral" }],
+      template: "green",
+    });
+    expect(sentCard(0).card.body.elements.some((e) => e.tag === "markdown" && e.content === "> Simple.")).toBe(true);
     expect((await postHook("github", GH_PATH, "pull_request", prBody({ action: "ready_for_review" }, { draft: true }), GH_SECRET)).status).toBe(200);
-    expect(sentCard(1).card.header).toMatchObject({ title: { content: "[GitHub] PR 已就绪 #42" }, template: "green" });
+    expect(sentCard(1).card.header).toMatchObject({ title: { content: "PR 已就绪 #42" }, template: "green" });
     for (const [ev, body] of [["pull_request", prBody({ action: "synchronize" })], ["release", relBody({ action: "released" })], ["release", relBody({ action: "prereleased" })]]) {
       expect(await (await postHook("github", GH_PATH, ev, body, GH_SECRET)).json()).toEqual({ ok: true, ignored: true });
     }
@@ -138,11 +175,13 @@ describe("provider-specific webhooks, escaping, truncation, and errors", () => {
     const res = await postHook("github", GH_PATH, "pull_request", prBody({}, { title: `Ping <at id=all></at> ${"中文🚀".repeat(100)}`, body: "Should not appear" }), GH_SECRET);
     expect(res.status).toBe(200);
     const { raw, card } = sentCard();
-    expect(raw).toContain("Ping &lt;at id=all&gt;&lt;/at&gt;");
+    const bodyJson = JSON.stringify(card.body.elements);
+    expect(bodyJson).not.toContain("<at");
+    expect(bodyJson).toContain("Ping &lt;at id=all&gt;&lt;/at&gt;");
     expect(raw).not.toContain("\uFFFD");
     expect(raw).not.toContain("Should not appear");
-    expect(card.elements.some((e) => e.tag === "hr")).toBe(false);
-    const heading = card.elements[0]?.text?.content ?? "";
+    expect(card.body.elements.some((e) => e.tag === "hr")).toBe(false);
+    const heading = card.body.elements.find((e) => e.text_size === "heading")?.content ?? "";
     expect(heading.startsWith("**") && heading.endsWith("…**")).toBe(true);
     expect([...heading.slice(2, -2).replace(/&lt;/g, "<").replace(/&gt;/g, ">")].length).toBe(151);
 

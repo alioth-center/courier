@@ -1,14 +1,37 @@
 import { env } from "cloudflare:workers";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import type { FeishuMention } from "../src/commands";
 import { resetFeishuCache } from "../src/feishu";
 import worker from "../src/index";
 import { hmacSha256Hex } from "../src/utils";
 
+export interface FeishuCardElement {
+  tag: string;
+  content?: string;
+  text_size?: string;
+  text?: { tag: string; content: string };
+  type?: string;
+  behaviors?: Array<{ type: string; default_url?: string }>;
+}
 export interface FeishuCard {
-  header: { title: { tag: string; content: string }; template: string };
-  elements: Array<{ tag: string; text?: { tag: string; content: string } }>;
+  schema: string;
+  config?: { summary?: { content: string } };
+  header: {
+    title: { tag: string; content: string };
+    subtitle?: { tag: string; content: string };
+    text_tag_list?: Array<{ tag: string; text: { tag: string; content: string }; color: string }>;
+    template: string;
+  };
+  body: { elements: FeishuCardElement[] };
+}
+export function assertValidCardV2(card: FeishuCard): void {
+  expect(card.schema).toBe("2.0");
+  expect(Array.isArray(card.body?.elements)).toBe(true);
+  expect((card as unknown as Record<string, unknown>).elements).toBeUndefined();
+  const raw = JSON.stringify(card);
+  expect(raw).not.toContain('"tag":"lark_md"');
+  expect(raw).not.toContain('"tag":"action"');
 }
 export interface FeishuCall {
   method: string; url: string; path: string; headers: Headers; body: Record<string, unknown> | null;
