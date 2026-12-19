@@ -6,6 +6,7 @@
 - 可读 Webhook 路由：GitHub `POST /webhooks/github/:owner/:repo`、Gitea `POST /webhooks/gitea/:host/:owner/:repo`
 - 独立 32 字节随机密钥 + 强制 HMAC-SHA256 验签；Secret 仅私聊发起人，私聊失败自动回滚绑定
 - 仅使用 Web Standard 与 Web Crypto API，无需 `nodejs_compat`；健康检查 `GET /healthz`
+- 通知使用飞书 Card JSON 2.0（需飞书 / Lark 客户端 7.20 及以上版本正常渲染）
 
 ## 架构流程
 

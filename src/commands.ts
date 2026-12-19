@@ -1,4 +1,4 @@
-import { buildBindGroupCard, buildBindSecretDmCard, buildHelpCard, buildListCard, buildNoticeCard } from "./cards";
+import { buildAlreadyBoundCard, buildBindGroupCard, buildBindSecretDmCard, buildHelpCard, buildListCard, buildNoticeCard } from "./cards";
 import { replyCard, sendCard } from "./feishu";
 import { type BindingRow, buildWebhookUrl, errMsg, log, normalizeHost, normalizeRepo, type Provider, randomHex } from "./utils";
 
@@ -43,11 +43,12 @@ function resolveTarget(env: Env, providerRaw: string, repoRaw: string, hostRaw?:
 
 export async function handleCommand(ctx: CommandContext, command: ParsedCommand): Promise<void> {
   const baseUrl = ctx.requestOrigin;
-  const notice = (title: string, content: string, template: "blue" | "green" | "orange" | "red") =>
-    replyCard(ctx.env, ctx.messageId, buildNoticeCard(title, content, template));
+  const notice = (title: string, content: string, template: "blue" | "green" | "orange" | "red", hint?: string) =>
+    replyCard(ctx.env, ctx.messageId, buildNoticeCard(title, content, template, hint));
+  const helpHint = "发送 `@Courier help` 查看用法。";
 
   if (command.type === "help") { await replyCard(ctx.env, ctx.messageId, buildHelpCard()); return; }
-  if (command.type === "invalid") { await notice("命令格式有误", `${command.reason}\n\n发送 help 查看用法。`, "orange"); return; }
+  if (command.type === "invalid") { await notice("命令格式有误", command.reason, "orange", helpHint); return; }
   if (command.type === "list") {
     const { results } = await ctx.env.DB.prepare("SELECT * FROM bindings WHERE chat_id = ? ORDER BY provider, repo_host, repo_full_name").bind(ctx.chatId).all<BindingRow>();
     await replyCard(ctx.env, ctx.messageId, buildListCard(results, baseUrl));
@@ -55,7 +56,7 @@ export async function handleCommand(ctx: CommandContext, command: ParsedCommand)
   }
 
   const target = resolveTarget(ctx.env, command.providerRaw, command.repoRaw, command.hostRaw);
-  if (!target.ok) { await notice("命令格式有误", `${target.reason}\n\n发送 help 查看用法。`, "orange"); return; }
+  if (!target.ok) { await notice("命令格式有误", target.reason, "orange", helpHint); return; }
   const { provider, repo, repoHost } = target;
 
   if (command.type === "unbind") {
@@ -77,9 +78,9 @@ export async function handleCommand(ctx: CommandContext, command: ParsedCommand)
     if (!msg.includes("UNIQUE constraint failed") && !msg.includes("SQLITE_CONSTRAINT_UNIQUE")) throw err;
     const existing = await ctx.env.DB.prepare("SELECT * FROM bindings WHERE provider = ? AND repo_host = ? AND repo_full_name = ?").bind(provider, repoHost, repo.fullName).first<BindingRow>();
     if (existing?.chat_id === ctx.chatId) {
-      await notice("仓库已绑定", `当前群聊已绑定 ${existing.repo_display_name}。\n\nWebhook URL：\n${buildWebhookUrl(baseUrl, existing)}\n\n如需重置 Webhook Secret，请先执行 unbind 后再重新 bind。`, "blue");
+      await replyCard(ctx.env, ctx.messageId, buildAlreadyBoundCard(existing, buildWebhookUrl(baseUrl, existing)));
     } else {
-      await notice("仓库已被绑定", "该仓库已被其他群聊绑定，请先在原群聊执行 unbind 后再绑定。", "orange");
+      await notice("仓库已被绑定", "该仓库已被其他群聊绑定。", "orange", "请先在原群聊执行 `unbind` 后再绑定。");
     }
     return;
   }
