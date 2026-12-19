@@ -53,9 +53,8 @@ function makeCard(opts: {
     }));
   }
   const card: Card = { schema: "2.0", header, body: { elements: opts.elements } };
-  if (opts.summary) {
-    card.config = { summary: { content: trunc(oneLine(opts.summary), 100) } };
-  }
+  const summary = opts.summary ?? (opts.subtitle ? `${opts.title} · ${opts.subtitle}` : "");
+  if (summary) card.config = { summary: { content: trunc(oneLine(summary), 100) } };
   return card;
 }
 
@@ -84,7 +83,7 @@ export function buildPrCard(event: NormalizedPrEvent): Card {
     subtitle: event.repo,
     tags: [{ label: providerLabel(event.provider), color: "neutral" }],
     template,
-    summary: `[${providerLabel(event.provider)}] ${label} #${event.number} · ${event.title}`,
+    summary: `${label} #${event.number} · ${event.repo} · ${event.title}`,
     elements,
   });
 }

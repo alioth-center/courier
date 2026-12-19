@@ -95,6 +95,7 @@ describe.each(PROVIDERS)("$label shared webhook events", ({ provider, label, pat
       text_tag_list: [{ tag: "text_tag", text: { content: label }, color: "neutral" }],
       template,
     });
+    expect(card.config?.summary?.content).toContain("Alioth-Center/Courier");
     expect(card.body.elements.some((e) => e.tag === "hr")).toBe(false);
     expect(raw).toContain("`feat/tests` → `main`");
     expect(card.body.elements.find((e) => e.tag === "button")).toMatchObject({
@@ -120,6 +121,7 @@ describe.each(PROVIDERS)("$label shared webhook events", ({ provider, label, pat
         { tag: "text_tag", text: { content: kind }, color: template },
       ],
     });
+    expect(card.config?.summary?.content).toContain("Alioth-Center/Courier");
     expect(raw).toContain("bob");
     expect(raw).not.toContain("Should not appear");
     expect(card.body.elements.find((e) => e.tag === "button")).toMatchObject({
